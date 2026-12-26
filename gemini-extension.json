@@ -1,0 +1,6 @@
+{
+  "name": "lifesql",
+  "version": "1.0.0",
+  "description": "Local-first personal data warehouse & Life Almanac in pure Rust SQLite3",
+  "contextFileName": "rules/AGENTS.md"
+}

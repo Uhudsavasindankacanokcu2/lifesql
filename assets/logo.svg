@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="lifesql logo">
+  <defs>
+    <linearGradient id="lsl-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#07111A" />
+      <stop offset="100%" stop-color="#132238" />
+    </linearGradient>
+    <linearGradient id="lsl-cyl" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#lsl-bg)" />
+  <ellipse cx="128" cy="76" rx="64" ry="20" fill="none" stroke="url(#lsl-cyl)" stroke-width="12" />
+  <path d="M64 76 L64 176 A64 20 0 0 0 192 176 L192 76" fill="none" stroke="url(#lsl-cyl)" stroke-width="12" />
+  <path d="M64 126 A64 20 0 0 0 192 126" fill="none" stroke="#F59E0B" stroke-width="10" stroke-linecap="round" />
+</svg>

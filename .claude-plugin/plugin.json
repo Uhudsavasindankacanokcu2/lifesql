@@ -1,0 +1,13 @@
+{
+  "name": "lifesql",
+  "version": "1.0.0",
+  "description": "Local-first personal data warehouse & Life Almanac in pure Rust SQLite3",
+  "author": {
+    "name": "Berkan Sal",
+    "url": "https://github.com/Uhudsavasindankacanokcu2"
+  },
+  "repository": "https://github.com/Uhudsavasindankacanokcu2/lifesql",
+  "license": "MIT",
+  "keywords": ["sqlite", "personal-data", "almanac", "bm25", "mcp"],
+  "mcpServers": "./mcp_config.json"
+}

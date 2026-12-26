@@ -1,0 +1,14 @@
+{
+  "name": "lifesql-marketplace",
+  "owner": {
+    "name": "Berkan Sal",
+    "url": "https://github.com/Uhudsavasindankacanokcu2"
+  },
+  "plugins": [
+    {
+      "name": "lifesql",
+      "source": "./",
+      "description": "Local-first personal data warehouse & Life Almanac in pure Rust SQLite3"
+    }
+  ]
+}
