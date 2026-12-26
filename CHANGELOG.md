@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.0 - 2026-12-27
+
+- Added 9th importer `ofx` supporting OFX 1.x SGML and OFX 2.x XML (`.ofx` / `.qfx`) bank statements with automatic subscription & price-hike detection (Closes #1).
+- Added `lifesql export --format jsonl|csv [-o FILE] [--redact-pii]` for exporting normalized events.
+- Expanded built-in self-tests to 18 (`18/18` passing).
+
 ## v1.0.0 — 2026-12-27
 
 - Initial zero-dependency Rust release (`0` crates, `653 KB` stripped binary).

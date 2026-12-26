@@ -153,12 +153,7 @@ pub fn eval_sql(db: &LifeDb, query: &str) -> Result<QueryResult, String> {
     })
 }
 
-fn eval_agg_item(
-    item: &str,
-    gcol: &str,
-    gk: &str,
-    grp: &[&BTreeMap<String, String>],
-) -> String {
+fn eval_agg_item(item: &str, gcol: &str, gk: &str, grp: &[&BTreeMap<String, String>]) -> String {
     let u = item.to_uppercase();
     if u.starts_with("COUNT(") {
         grp.len().to_string()
@@ -199,7 +194,11 @@ fn sort_and_limit(
                         (Ok(an), Ok(bn)) => an.cmp(&bn),
                         _ => av.cmp(bv),
                     };
-                    if desc { ord.reverse() } else { ord }
+                    if desc {
+                        ord.reverse()
+                    } else {
+                        ord
+                    }
                 });
             }
         }
@@ -283,10 +282,17 @@ fn load_table_as_maps(db: &LifeDb, table: &str) -> Result<TableData, String> {
             Ok((cols, rows))
         }
         "imports" => {
-            let cols = vec!["id", "source", "path", "imported_at", "rows_added", "rows_deduped"]
-                .into_iter()
-                .map(String::from)
-                .collect();
+            let cols = vec![
+                "id",
+                "source",
+                "path",
+                "imported_at",
+                "rows_added",
+                "rows_deduped",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
             let rows = db
                 .imports
                 .iter()
@@ -303,7 +309,10 @@ fn load_table_as_maps(db: &LifeDb, table: &str) -> Result<TableData, String> {
                 .collect();
             Ok((cols, rows))
         }
-        other => Err(format!("unknown table '{}' (expected: events, subscriptions, imports)", other)),
+        other => Err(format!(
+            "unknown table '{}' (expected: events, subscriptions, imports)",
+            other
+        )),
     }
 }
 
@@ -315,7 +324,14 @@ fn split_first_word(s: &str) -> (&str, &str) {
     }
 }
 
-fn parse_clauses(rest: &str) -> (Option<String>, Option<String>, Option<String>, Option<usize>) {
+fn parse_clauses(
+    rest: &str,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<usize>,
+) {
     let upper = rest.to_uppercase();
     let markers = ["WHERE ", "GROUP BY ", "ORDER BY ", "LIMIT "];
     let mut positions: Vec<(usize, &str)> = Vec::new();
@@ -352,7 +368,11 @@ fn eval_where(row: &BTreeMap<String, String>, cond: &str) -> bool {
         let u = p.to_uppercase();
         if let Some(idx) = u.find(" LIKE ") {
             let col = p[..idx].trim().to_lowercase();
-            let pat = p[idx + 6..].trim().trim_matches('\'').trim_matches('%').to_lowercase();
+            let pat = p[idx + 6..]
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('%')
+                .to_lowercase();
             let val = row.get(&col).map(|s| s.to_lowercase()).unwrap_or_default();
             if !val.contains(&pat) {
                 return false;

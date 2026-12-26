@@ -7,13 +7,14 @@ use std::process;
 use lifesql::importers::import_into_db;
 use lifesql::json::escape_json;
 use lifesql::mcp::serve_stdio;
+use lifesql::redact::redact_pii;
 use lifesql::search::bm25_search;
 use lifesql::selftest::{run_bench, run_selftest};
 use lifesql::sql::eval_sql;
 use lifesql::sqlite3::LifeDb;
 use lifesql::timeline::render_almanac_html;
 
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 
 fn print_help() {
     println!(
@@ -30,7 +31,7 @@ GLOBAL FLAGS:
 
 COMMANDS:
   import <SOURCE|auto> <PATH> [--db <DB>]
-                        Ingest mbox, whatsapp, telegram, apple-health, finance, browser, imessage, or notes
+                        Ingest mbox, whatsapp, telegram, apple-health, finance, ofx, browser, imessage, or notes
   search <QUERY> [--db <DB>] [--source S] [--category C] [--limit N] [--redact-pii]
                         Rank personal events with pure-Rust BM25 full-text search
   sql <SELECT_QUERY> [--db <DB>]
@@ -38,11 +39,13 @@ COMMANDS:
   subscriptions [--db <DB>]
                         List recurring subscriptions, annual burn, and detected silent price hikes
   stats [--db <DB>]     Show event counts by source, detected subscriptions, and import history
+  export [--format jsonl|csv] [-o <FILE>] [--redact-pii] [--db <DB>]
+                        Export normalized events as JSONL or CSV
   almanac [--db <DB>] [-o <FILE.html>] [--redact-pii]
                         Generate an offline self-contained dark-mode HTML Life Almanac
   mcp [--db <DB>] [--no-redact]
                         Run stdio JSON-RPC 2.0 MCP server (PII redaction ON by default)
-  selftest              Run 16 built-in end-to-end tests (incl. sqlite3 PRAGMA integrity_check)
+  selftest              Run 18 built-in end-to-end tests (incl. sqlite3 PRAGMA integrity_check)
   bench                 Run 5,000-event SQLite3 B-tree write/read/BM25/SQL benchmark"
     );
 }
@@ -100,6 +103,7 @@ fn main() {
         "sql" => cmd_sql(&db_path, json_out, args),
         "subscriptions" => cmd_subscriptions(&db_path, json_out),
         "stats" => cmd_stats(&db_path, json_out),
+        "export" => cmd_export(&db_path, args),
         "almanac" => cmd_almanac(&db_path, args),
         "mcp" => {
             let redact = !args.iter().any(|a| a == "--no-redact");
@@ -230,7 +234,14 @@ fn cmd_search(db_path: &Path, json_out: bool, args: &[String]) -> i32 {
         return 2;
     }
     let db = load_db(db_path);
-    let hits = bm25_search(&db, &query, source.as_deref(), category.as_deref(), limit, redact);
+    let hits = bm25_search(
+        &db,
+        &query,
+        source.as_deref(),
+        category.as_deref(),
+        limit,
+        redact,
+    );
     if json_out {
         let items: Vec<String> = hits
             .iter()
@@ -329,7 +340,10 @@ fn cmd_subscriptions(db_path: &Path, json_out: bool) -> i32 {
             hike
         );
     }
-    println!("Total estimated annual burn: ${:.2}", (total_annual as f64) / 100.0);
+    println!(
+        "Total estimated annual burn: ${:.2}",
+        (total_annual as f64) / 100.0
+    );
     0
 }
 
@@ -364,6 +378,113 @@ fn cmd_stats(db_path: &Path, json_out: bool) -> i32 {
         }
     }
     0
+}
+
+fn cmd_export(db_path: &Path, args: &[String]) -> i32 {
+    let mut format = String::from("jsonl");
+    let mut out_path: Option<PathBuf> = None;
+    let mut redact = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" | "-f" if i + 1 < args.len() => {
+                format = args[i + 1].to_lowercase();
+                i += 2;
+            }
+            "-o" | "--out" if i + 1 < args.len() => {
+                out_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--redact-pii" => {
+                redact = true;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let db = load_db(db_path);
+    let mut out = String::new();
+    if format == "csv" {
+        out.push_str("id,source,category,ts,actor,title,body,amount_cents,currency\n");
+        for e in &db.events {
+            let actor = if redact {
+                redact_pii(&e.actor)
+            } else {
+                e.actor.clone()
+            };
+            let title = if redact {
+                redact_pii(&e.title)
+            } else {
+                e.title.clone()
+            };
+            let body = if redact {
+                redact_pii(&e.body)
+            } else {
+                e.body.clone()
+            };
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{}\n",
+                e.id,
+                csv_esc(&e.source),
+                csv_esc(&e.category),
+                csv_esc(&e.ts),
+                csv_esc(&actor),
+                csv_esc(&title),
+                csv_esc(&body),
+                e.amount_cents,
+                csv_esc(&e.currency)
+            ));
+        }
+    } else {
+        for e in &db.events {
+            let actor = if redact {
+                redact_pii(&e.actor)
+            } else {
+                e.actor.clone()
+            };
+            let title = if redact {
+                redact_pii(&e.title)
+            } else {
+                e.title.clone()
+            };
+            let body = if redact {
+                redact_pii(&e.body)
+            } else {
+                e.body.clone()
+            };
+            out.push_str(&format!(
+                "{{\"id\":{},\"source\":{},\"category\":{},\"ts\":{},\"actor\":{},\"title\":{},\"body\":{},\"amount_cents\":{},\"currency\":{}}}\n",
+                e.id,
+                escape_json(&e.source),
+                escape_json(&e.category),
+                escape_json(&e.ts),
+                escape_json(&actor),
+                escape_json(&title),
+                escape_json(&body),
+                e.amount_cents,
+                escape_json(&e.currency)
+            ));
+        }
+    }
+    if let Some(p) = out_path {
+        if let Err(e) = fs::write(&p, out) {
+            eprintln!("export error: {}", e);
+            return 1;
+        }
+        println!("Exported {} events to {}", db.events.len(), p.display());
+    } else {
+        print!("{}", out);
+    }
+    0
+}
+
+fn csv_esc(s: &str) -> String {
+    let clean = s.replace(['\n', '\r'], " ");
+    if clean.contains(',') || clean.contains('"') {
+        format!("\"{}\"", clean.replace('"', "\"\""))
+    } else {
+        clean
+    }
 }
 
 fn cmd_almanac(db_path: &Path, args: &[String]) -> i32 {

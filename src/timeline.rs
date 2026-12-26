@@ -48,10 +48,22 @@ pub fn render_almanac_html(db: &LifeDb, redact: bool) -> String {
 
     let mut timeline_rows = String::new();
     for ev in db.events.iter().rev().take(60) {
-        let actor = if redact { redact_pii(&ev.actor) } else { ev.actor.clone() };
-        let title = if redact { redact_pii(&ev.title) } else { ev.title.clone() };
+        let actor = if redact {
+            redact_pii(&ev.actor)
+        } else {
+            ev.actor.clone()
+        };
+        let title = if redact {
+            redact_pii(&ev.title)
+        } else {
+            ev.title.clone()
+        };
         let body_raw: String = ev.body.chars().take(160).collect();
-        let body = if redact { redact_pii(&body_raw) } else { body_raw };
+        let body = if redact {
+            redact_pii(&body_raw)
+        } else {
+            body_raw
+        };
         timeline_rows.push_str(&format!(
             "<div class=\"ev\"><span class=\"tag\">{}</span><span class=\"ts\">{}</span><strong>{}</strong> <span class=\"muted\">{}</span><p>{}</p></div>\n",
             escape_html(&ev.source),

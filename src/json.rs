@@ -151,9 +151,7 @@ fn parse_num(b: &[u8], pos: &mut usize) -> Option<JsonVal> {
     if *pos < b.len() && b[*pos] == b'-' {
         *pos += 1;
     }
-    while *pos < b.len()
-        && matches!(b[*pos], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-    {
+    while *pos < b.len() && matches!(b[*pos], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
         *pos += 1;
     }
     let s = std::str::from_utf8(&b[start..*pos]).ok()?;

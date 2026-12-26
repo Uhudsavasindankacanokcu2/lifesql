@@ -734,7 +734,8 @@ fn walk_btree(
                 if off + 4 > page.len() {
                     continue;
                 }
-                let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]);
+                let child =
+                    u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]);
                 walk_btree(bytes, page_size, child, depth + 1, out);
             }
             walk_btree(bytes, page_size, right_child, depth + 1, out);

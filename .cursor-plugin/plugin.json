@@ -1,6 +1,6 @@
 {
   "name": "lifesql",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first personal data warehouse & Life Almanac in pure Rust SQLite3",
   "author": {
     "name": "Berkan Sal",

@@ -20,7 +20,7 @@ pub fn handle_mcp_request(line: &str, default_db: &Path, default_redact: bool) -
 
     match method {
         "initialize" => Some(format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"lifesql\",\"version\":\"1.0.0\"}}}}}}",
+            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"lifesql\",\"version\":\"1.1.0\"}}}}}}",
             id
         )),
         "tools/list" => Some(format!(

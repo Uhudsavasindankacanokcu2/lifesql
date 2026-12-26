@@ -40,21 +40,50 @@ type TestFn = fn() -> Result<(), String>;
 pub fn run_selftest() -> Result<usize, String> {
     let tests: &[(&str, TestFn)] = &[
         ("t01_mbox_import_and_dedup", t01_mbox_import_and_dedup),
-        ("t02_whatsapp_multiline_import", t02_whatsapp_multiline_import),
+        (
+            "t02_whatsapp_multiline_import",
+            t02_whatsapp_multiline_import,
+        ),
         ("t03_telegram_json_import", t03_telegram_json_import),
         ("t04_apple_health_xml_import", t04_apple_health_xml_import),
-        ("t05_finance_csv_subscription_hike", t05_finance_csv_subscription_hike),
-        ("t06_browser_takeout_json_import", t06_browser_takeout_json_import),
-        ("t07_browser_chrome_sqlite_import", t07_browser_chrome_sqlite_import),
-        ("t08_imessage_chatdb_sqlite_import", t08_imessage_chatdb_sqlite_import),
+        (
+            "t05_finance_csv_subscription_hike",
+            t05_finance_csv_subscription_hike,
+        ),
+        (
+            "t06_browser_takeout_json_import",
+            t06_browser_takeout_json_import,
+        ),
+        (
+            "t07_browser_chrome_sqlite_import",
+            t07_browser_chrome_sqlite_import,
+        ),
+        (
+            "t08_imessage_chatdb_sqlite_import",
+            t08_imessage_chatdb_sqlite_import,
+        ),
         ("t09_notes_markdown_and_ics", t09_notes_markdown_and_ics),
-        ("t10_sqlite3_multipage_and_overflow_roundtrip", t10_sqlite3_multipage_and_overflow_roundtrip),
-        ("t11_sqlite3_cli_pragma_integrity_check", t11_sqlite3_cli_pragma_integrity_check),
+        (
+            "t10_sqlite3_multipage_and_overflow_roundtrip",
+            t10_sqlite3_multipage_and_overflow_roundtrip,
+        ),
+        (
+            "t11_sqlite3_cli_pragma_integrity_check",
+            t11_sqlite3_cli_pragma_integrity_check,
+        ),
         ("t12_bm25_search_and_ranking", t12_bm25_search_and_ranking),
         ("t13_pii_redactor", t13_pii_redactor),
         ("t14_sql_subset_evaluator", t14_sql_subset_evaluator),
         ("t15_almanac_html_generation", t15_almanac_html_generation),
         ("t16_mcp_jsonrpc_roundtrip", t16_mcp_jsonrpc_roundtrip),
+        (
+            "t17_ofx_bank_statement_and_subscription",
+            t17_ofx_bank_statement_and_subscription,
+        ),
+        (
+            "t18_ofx_dedup_and_sqlite_integrity",
+            t18_ofx_dedup_and_sqlite_integrity,
+        ),
     ];
 
     for (name, f) in tests {
@@ -143,7 +172,10 @@ fn t05_finance_csv_subscription_hike() -> Result<(), String> {
     let mut db = LifeDb::default();
     let s = import_into_db(&mut db, "finance", &csv).map_err(|e| e.to_string())?;
     if s.added != 4 || db.subscriptions.len() != 1 {
-        return Err(format!("expected 1 subscription, got {:?}", db.subscriptions));
+        return Err(format!(
+            "expected 1 subscription, got {:?}",
+            db.subscriptions
+        ));
     }
     let sub = &db.subscriptions[0];
     if sub.cadence != "monthly" || sub.hike_pct < 30 {
@@ -397,7 +429,11 @@ fn t12_bm25_search_and_ranking() -> Result<(), String> {
     let mut db = LifeDb::default();
     for (id, title, body) in [
         (1, "Grocery list", "milk eggs bread"),
-        (2, "Kubernetes admission webhook", "audit RBAC and webhook timeout"),
+        (
+            2,
+            "Kubernetes admission webhook",
+            "audit RBAC and webhook timeout",
+        ),
         (3, "Webhook postmortem", "webhook retry storm fixed"),
     ] {
         db.events.push(EventRow {
@@ -510,6 +546,56 @@ fn t16_mcp_jsonrpc_roundtrip() -> Result<(), String> {
     Ok(())
 }
 
+fn t17_ofx_bank_statement_and_subscription() -> Result<(), String> {
+    let td = TempDir::new("t17");
+    let ofx = td.path().join("bank.ofx");
+    fs::write(
+        &ofx,
+        "OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTRS><CURDEF>USD<BANKTRANLIST>\n\
+         <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260110120000<TRNAMT>-12.00<FITID>1<NAME>DEVHOST CLOUD</STMTTRN>\n\
+         <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260210120000<TRNAMT>-12.00<FITID>2<NAME>DEVHOST CLOUD</STMTTRN>\n\
+         <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260310120000<TRNAMT>-16.00<FITID>3<NAME>DEVHOST CLOUD</STMTTRN>\n\
+         </BANKTRANLIST></STMTRS></BANKMSGSRSV1></OFX>\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut db = LifeDb::default();
+    let s = import_into_db(&mut db, "auto", &ofx).map_err(|e| e.to_string())?;
+    if s.source != "ofx"
+        || s.added != 3
+        || db.subscriptions.len() != 1
+        || db.subscriptions[0].hike_pct < 30
+    {
+        return Err(format!(
+            "OFX import/subscription hike failed: {:?} {:?}",
+            s, db.subscriptions
+        ));
+    }
+    Ok(())
+}
+
+fn t18_ofx_dedup_and_sqlite_integrity() -> Result<(), String> {
+    let td = TempDir::new("t18");
+    let qfx = td.path().join("stmt.qfx");
+    let db_path = td.path().join("ofx.db");
+    fs::write(
+        &qfx,
+        "<OFX><CURDEF>EUR<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260401<TRNAMT>-9.99<NAME>MUSIC STREAM<MEMO>Monthly plan</STMTTRN></OFX>\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut db = LifeDb::default();
+    let s1 = import_into_db(&mut db, "auto", &qfx).map_err(|e| e.to_string())?;
+    let s2 = import_into_db(&mut db, "ofx", &qfx).map_err(|e| e.to_string())?;
+    if s1.added != 1 || s2.deduped != 1 {
+        return Err("OFX dedup failed".into());
+    }
+    db.save(&db_path).map_err(|e| e.to_string())?;
+    let loaded = LifeDb::load(&db_path).map_err(|e| e.to_string())?;
+    if loaded.events.len() != 1 || loaded.events[0].currency != "EUR" {
+        return Err("OFX SQLite roundtrip failed".into());
+    }
+    Ok(())
+}
+
 pub fn run_bench() -> Result<(), String> {
     let td = TempDir::new("bench");
     let db_path = td.path().join("bench.db");
@@ -559,7 +645,10 @@ pub fn run_bench() -> Result<(), String> {
     let sql_ms = t4.elapsed().as_secs_f64() * 1000.0;
 
     let size_kb = fs::metadata(&db_path).map(|m| m.len() / 1024).unwrap_or(0);
-    println!("lifesql benchmark ({} events, {} KB SQLite3 DB):", count, size_kb);
+    println!(
+        "lifesql benchmark ({} events, {} KB SQLite3 DB):",
+        count, size_kb
+    );
     println!(
         "  hash+index : {:.2} ms ({:.0} events/sec)",
         build_ms,
@@ -575,7 +664,11 @@ pub fn run_bench() -> Result<(), String> {
         read_ms,
         (loaded.events.len() as f64) / (read_ms / 1000.0)
     );
-    println!("  bm25 search : {:.2} ms ({} top hits)", search_ms, hits.len());
+    println!(
+        "  bm25 search : {:.2} ms ({} top hits)",
+        search_ms,
+        hits.len()
+    );
     println!("  sql group-by: {:.2} ms", sql_ms);
     Ok(())
 }

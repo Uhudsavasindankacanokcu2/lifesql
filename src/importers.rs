@@ -39,6 +39,9 @@ pub fn detect_source(path: &Path) -> String {
     if ext == "csv" {
         return "finance".to_string();
     }
+    if ext == "ofx" || ext == "qfx" {
+        return "ofx".to_string();
+    }
     if ext == "xml" || name.contains("export.xml") {
         return "apple-health".to_string();
     }
@@ -96,6 +99,7 @@ pub fn import_into_db(db: &mut LifeDb, source: &str, path: &Path) -> io::Result<
         "telegram" => import_telegram(path)?,
         "apple-health" | "health" => import_apple_health(path)?,
         "finance" | "csv" | "bank" => import_finance_csv(path)?,
+        "ofx" | "qfx" => import_ofx(path)?,
         "browser" => import_browser(path)?,
         "imessage" => import_imessage(path)?,
         "notes" | "markdown" | "ics" => import_notes_and_ics(path)?,
@@ -103,18 +107,14 @@ pub fn import_into_db(db: &mut LifeDb, source: &str, path: &Path) -> io::Result<
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "unknown source '{}' (expected: auto, mbox, whatsapp, telegram, apple-health, finance, browser, imessage, notes)",
+                    "unknown source '{}' (expected: auto, mbox, whatsapp, telegram, apple-health, finance, ofx, browser, imessage, notes)",
                     other
                 ),
             ));
         }
     };
 
-    let mut existing: BTreeSet<String> = db
-        .events
-        .iter()
-        .map(|e| e.content_hash.clone())
-        .collect();
+    let mut existing: BTreeSet<String> = db.events.iter().map(|e| e.content_hash.clone()).collect();
     let mut next_id = db.events.iter().map(|e| e.id).max().unwrap_or(0) + 1;
 
     let mut added = 0usize;
@@ -157,14 +157,7 @@ pub fn import_into_db(db: &mut LifeDb, source: &str, path: &Path) -> io::Result<
 pub fn compute_event_hash(ev: &EventRow) -> String {
     let key = format!(
         "{}|{}|{}|{}|{}|{}|{}|{}",
-        ev.source,
-        ev.category,
-        ev.ts,
-        ev.actor,
-        ev.title,
-        ev.body,
-        ev.amount_cents,
-        ev.currency
+        ev.source, ev.category, ev.ts, ev.actor, ev.title, ev.body, ev.amount_cents, ev.currency
     );
     sha256_hex(key.as_bytes())
 }
@@ -313,7 +306,10 @@ fn parse_whatsapp_line(line: &str) -> Option<(String, String, String)> {
 pub fn import_telegram(path: &Path) -> io::Result<Vec<EventRow>> {
     let raw = fs::read_to_string(path)?;
     let Some(root) = parse_json(&raw) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid telegram JSON"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid telegram JSON",
+        ));
     };
     let chat_name = root
         .get("name")
@@ -325,7 +321,11 @@ pub fn import_telegram(path: &Path) -> io::Result<Vec<EventRow>> {
     };
     let mut events = Vec::new();
     for m in msgs {
-        let ts = m.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let ts = m
+            .get("date")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let actor = m
             .get("from")
             .and_then(|v| v.as_str())
@@ -454,11 +454,14 @@ pub fn import_finance_csv(path: &Path) -> io::Result<Vec<EventRow>> {
         if cols.len() <= amt_idx || cols.len() <= desc_idx {
             continue;
         }
-        let ts = cols.get(date_idx).cloned().unwrap_or_default().trim().to_string();
-        let merchant = cols[desc_idx].trim().to_string();
-        let amt_str = cols[amt_idx]
+        let ts = cols
+            .get(date_idx)
+            .cloned()
+            .unwrap_or_default()
             .trim()
-            .replace(['$', '€', '£', ',', ' '], "");
+            .to_string();
+        let merchant = cols[desc_idx].trim().to_string();
+        let amt_str = cols[amt_idx].trim().replace(['$', '€', '£', ',', ' '], "");
         let amt_f: f64 = amt_str.parse().unwrap_or(0.0);
         let cents = (amt_f * 100.0).round() as i64;
         let currency = cur_idx
@@ -517,7 +520,10 @@ pub fn detect_subscriptions(events: &[EventRow]) -> Vec<SubscriptionRow> {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
         // Infer cadence from day spacing between ISO dates (YYYY-MM-DD)
-        let days: Vec<i64> = entries.iter().filter_map(|(d, _)| parse_iso_days(d)).collect();
+        let days: Vec<i64> = entries
+            .iter()
+            .filter_map(|(d, _)| parse_iso_days(d))
+            .collect();
         let avg_gap = if days.len() >= 2 {
             let mut sum = 0i64;
             let mut cnt = 0i64;
@@ -528,7 +534,11 @@ pub fn detect_subscriptions(events: &[EventRow]) -> Vec<SubscriptionRow> {
                     cnt += 1;
                 }
             }
-            if cnt > 0 { sum / cnt } else { 30 }
+            if cnt > 0 {
+                sum / cnt
+            } else {
+                30
+            }
         } else {
             30
         };
@@ -576,6 +586,80 @@ fn normalize_merchant(raw: &str) -> String {
         }
     }
     out.split_whitespace().take(3).collect::<Vec<_>>().join(" ")
+}
+
+// 9. OFX / QFX Bank Statement Importer (SGML 1.x & XML 2.x)
+pub fn import_ofx(path: &Path) -> io::Result<Vec<EventRow>> {
+    let raw = fs::read_to_string(path)?;
+    let currency = extract_ofx_tag(&raw, "CURDEF")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "USD".to_string());
+
+    let mut events = Vec::new();
+    let upper = raw.to_uppercase();
+    let mut pos = 0usize;
+    while let Some(rel) = upper[pos..].find("<STMTTRN>") {
+        let start = pos + rel + "<STMTTRN>".len();
+        let end = upper[start..]
+            .find("</STMTTRN>")
+            .or_else(|| upper[start..].find("<STMTTRN>"))
+            .map(|e| start + e)
+            .unwrap_or(raw.len());
+        let block = &raw[start..end];
+        let dt_raw = extract_ofx_tag(block, "DTPOSTED").unwrap_or_default();
+        let ts = format_ofx_date(&dt_raw);
+        let amt_raw = extract_ofx_tag(block, "TRNAMT").unwrap_or_default();
+        let amt_f: f64 = amt_raw.trim().parse().unwrap_or(0.0);
+        let cents = (amt_f * 100.0).round() as i64;
+        let name = extract_ofx_tag(block, "NAME").unwrap_or_default();
+        let memo = extract_ofx_tag(block, "MEMO").unwrap_or_default();
+        let trntype = extract_ofx_tag(block, "TRNTYPE")
+            .unwrap_or_else(|| "debit".into())
+            .to_lowercase();
+        let merchant = if !name.is_empty() { name } else { memo.clone() };
+        if !merchant.is_empty() || cents != 0 {
+            let body = if memo.is_empty() || memo == merchant {
+                format!("{:.2} {}", (cents as f64) / 100.0, currency)
+            } else {
+                format!("{:.2} {} — {}", (cents as f64) / 100.0, currency, memo)
+            };
+            let mut ev = EventRow {
+                id: 0,
+                source: "finance".into(),
+                category: trntype,
+                ts,
+                actor: merchant.clone(),
+                title: merchant,
+                body,
+                amount_cents: cents,
+                currency: currency.clone(),
+                meta_json: "{\"format\":\"ofx\"}".into(),
+                content_hash: String::new(),
+            };
+            ev.content_hash = compute_event_hash(&ev);
+            events.push(ev);
+        }
+        pos = end;
+    }
+    Ok(events)
+}
+
+fn extract_ofx_tag(block: &str, tag: &str) -> Option<String> {
+    let needle = format!("<{}>", tag.to_uppercase());
+    let upper = block.to_uppercase();
+    let idx = upper.find(&needle)?;
+    let rest = &block[idx + needle.len()..];
+    let end = rest.find(['<', '\r', '\n']).unwrap_or(rest.len());
+    Some(rest[..end].trim().to_string())
+}
+
+fn format_ofx_date(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 8 {
+        format!("{}-{}-{}", &digits[0..4], &digits[4..6], &digits[6..8])
+    } else {
+        raw.trim().to_string()
+    }
 }
 
 fn parse_iso_days(ts: &str) -> Option<i64> {
@@ -667,16 +751,30 @@ pub fn import_browser(path: &Path) -> io::Result<Vec<EventRow>> {
     // Google Takeout BrowserHistory.json
     let raw = String::from_utf8_lossy(&bytes);
     let Some(root) = parse_json(&raw) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid browser history file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid browser history file",
+        ));
     };
     let Some(items) = root.get("Browser History").and_then(|v| v.as_arr()) else {
         return Ok(Vec::new());
     };
     let mut events = Vec::new();
     for item in items {
-        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let usec = item.get("time_usec").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let url = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let usec = item
+            .get("time_usec")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as i64;
         let mut ev = EventRow {
             id: 0,
             source: "browser".into(),
@@ -700,7 +798,10 @@ pub fn import_browser(path: &Path) -> io::Result<Vec<EventRow>> {
 pub fn import_imessage(path: &Path) -> io::Result<Vec<EventRow>> {
     let bytes = fs::read(path)?;
     if !bytes.starts_with(b"SQLite format 3\0") {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a SQLite3 chat.db file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a SQLite3 chat.db file",
+        ));
     }
     let mut handles: BTreeMap<i64, String> = BTreeMap::new();
     for (rowid, cols) in read_table_by_name(&bytes, "handle") {
@@ -711,18 +812,22 @@ pub fn import_imessage(path: &Path) -> io::Result<Vec<EventRow>> {
     let mut events = Vec::new();
     for (_, cols) in read_table_by_name(&bytes, "message") {
         // Common chat.db layout: (rowid, guid, text, ..., handle_id, ..., date) OR synthetic (id, handle_id, date, text)
-        let (actor, ts, body) = if cols.len() >= 4 && cols[2].as_str().len() > 2 && cols[1].as_i64() > 0 {
-            let h = cols[1].as_i64();
-            (
-                handles.get(&h).cloned().unwrap_or_else(|| format!("handle:{}", h)),
-                cols[2].as_str(),
-                cols[3].as_str(),
-            )
-        } else if cols.len() >= 3 {
-            ("imessage".to_string(), cols[1].as_str(), cols[2].as_str())
-        } else {
-            continue;
-        };
+        let (actor, ts, body) =
+            if cols.len() >= 4 && cols[2].as_str().len() > 2 && cols[1].as_i64() > 0 {
+                let h = cols[1].as_i64();
+                (
+                    handles
+                        .get(&h)
+                        .cloned()
+                        .unwrap_or_else(|| format!("handle:{}", h)),
+                    cols[2].as_str(),
+                    cols[3].as_str(),
+                )
+            } else if cols.len() >= 3 {
+                ("imessage".to_string(), cols[1].as_str(), cols[2].as_str())
+            } else {
+                continue;
+            };
         if body.trim().is_empty() {
             continue;
         }
@@ -757,11 +862,17 @@ pub fn import_notes_and_ics(path: &Path) -> io::Result<Vec<EventRow>> {
 }
 
 fn walk_notes(dir: &Path, events: &mut Vec<EventRow>) -> io::Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut entries: Vec<_> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
     entries.sort();
     for p in entries {
         if p.is_dir() {
-            let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             if !name.starts_with('.') {
                 walk_notes(&p, events)?;
             }
