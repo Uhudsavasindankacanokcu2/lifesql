@@ -1,0 +1,20 @@
+[package]
+name = "lifesql"
+version = "1.0.0"
+edition = "2021"
+description = "Local-first personal data warehouse & Life Almanac: ingests email, chat, health, finance, browser, and notes into a standard SQLite3 DB with BM25, SQL, subscription hike detection, and PII-redacted MCP"
+license = "MIT"
+repository = "https://github.com/Uhudsavasindankacanokcu2/lifesql"
+homepage = "https://github.com/Uhudsavasindankacanokcu2/lifesql"
+readme = "README.md"
+keywords = ["sqlite", "personal-data", "almanac", "search", "mcp"]
+categories = ["command-line-utilities", "database"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
