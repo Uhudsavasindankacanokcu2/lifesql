@@ -14,6 +14,6 @@ mod tests {
     #[test]
     fn selftest_suite_passes() {
         let n = crate::selftest::run_selftest().expect("lifesql selftest");
-        assert!(n >= 18);
+        assert!(n >= 21);
     }
 }

@@ -84,6 +84,15 @@ pub fn run_selftest() -> Result<usize, String> {
             "t18_ofx_dedup_and_sqlite_integrity",
             t18_ofx_dedup_and_sqlite_integrity,
         ),
+        (
+            "t19_inverted_search_index_sqlite_integrity",
+            t19_inverted_search_index_sqlite_integrity,
+        ),
+        (
+            "t20_indexed_vs_scan_bm25_parity",
+            t20_indexed_vs_scan_bm25_parity,
+        ),
+        ("t21_rebuild_index_roundtrip", t21_rebuild_index_roundtrip),
     ];
 
     for (name, f) in tests {
@@ -592,6 +601,135 @@ fn t18_ofx_dedup_and_sqlite_integrity() -> Result<(), String> {
     let loaded = LifeDb::load(&db_path).map_err(|e| e.to_string())?;
     if loaded.events.len() != 1 || loaded.events[0].currency != "EUR" {
         return Err("OFX SQLite roundtrip failed".into());
+    }
+    Ok(())
+}
+
+fn t19_inverted_search_index_sqlite_integrity() -> Result<(), String> {
+    let td = TempDir::new("t19");
+    let db_path = td.path().join("indexed.db");
+    let mut db = LifeDb::default();
+    for i in 1..=25 {
+        db.events.push(EventRow {
+            id: i,
+            source: "notes".into(),
+            category: "doc".into(),
+            ts: "2026-12-27".into(),
+            actor: "self".into(),
+            title: format!("Kernel note {}", i),
+            body: if i == 17 {
+                "io_uring submission queue overflow audit".into()
+            } else {
+                format!("routine daily architecture journal entry {}", i)
+            },
+            amount_cents: 0,
+            currency: String::new(),
+            meta_json: "{}".into(),
+            content_hash: format!("h{}", i),
+        });
+    }
+    db.save(&db_path).map_err(|e| e.to_string())?;
+
+    if let Ok(out) = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg("PRAGMA integrity_check; SELECT COUNT(*) FROM search_index;")
+        .output()
+    {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let mut lines = txt.lines();
+            let integ = lines.next().unwrap_or("");
+            let cnt: usize = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
+            if integ.trim() != "ok" || cnt < 10 {
+                return Err(format!("sqlite3 check failed: integ={} cnt={}", integ, cnt));
+            }
+        }
+    }
+    let loaded = LifeDb::load(&db_path).map_err(|e| e.to_string())?;
+    if loaded.search_index.is_empty() || loaded.doc_lengths.len() != 25 {
+        return Err("failed to reload search_index from SQLite3 B-tree".into());
+    }
+    Ok(())
+}
+
+fn t20_indexed_vs_scan_bm25_parity() -> Result<(), String> {
+    let td = TempDir::new("t20");
+    let db_path = td.path().join("parity.db");
+    let mut raw_db = LifeDb::default();
+    let samples = [
+        (
+            "Netflix billing",
+            "Monthly streaming invoice raised to 22.99",
+        ),
+        (
+            "Rust audit",
+            "Zero-dependency SQLite3 B-tree inverted posting list",
+        ),
+        ("Dentist appointment", "Annual checkup scheduled for Friday"),
+        (
+            "Rust search",
+            "Inverted posting index speeds up BM25 search",
+        ),
+    ];
+    for (i, (title, body)) in samples.iter().enumerate() {
+        raw_db.events.push(EventRow {
+            id: (i + 1) as i64,
+            source: "notes".into(),
+            category: "note".into(),
+            ts: "2026-12-27".into(),
+            actor: "me".into(),
+            title: (*title).into(),
+            body: (*body).into(),
+            amount_cents: 0,
+            currency: String::new(),
+            meta_json: "{}".into(),
+            content_hash: format!("p{}", i),
+        });
+    }
+    let scan_hits = bm25_search(&raw_db, "rust inverted posting", None, None, 10, false);
+    raw_db.save(&db_path).map_err(|e| e.to_string())?;
+    let idx_db = LifeDb::load(&db_path).map_err(|e| e.to_string())?;
+    let idx_hits = bm25_search(&idx_db, "rust inverted posting", None, None, 10, false);
+    if scan_hits.len() != idx_hits.len() || scan_hits.len() != 2 {
+        return Err(format!(
+            "parity hit count mismatch: scan={} idx={}",
+            scan_hits.len(),
+            idx_hits.len()
+        ));
+    }
+    for (a, b) in scan_hits.iter().zip(idx_hits.iter()) {
+        if a.event.id != b.event.id || (a.score - b.score).abs() > 1e-9 {
+            return Err(format!(
+                "BM25 parity mismatch: scan=({}, {}) idx=({}, {})",
+                a.event.id, a.score, b.event.id, b.score
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn t21_rebuild_index_roundtrip() -> Result<(), String> {
+    let mut db = LifeDb::default();
+    db.events.push(EventRow {
+        id: 1,
+        source: "mbox".into(),
+        category: "email".into(),
+        ts: "2026-12-27".into(),
+        actor: "ops@example.com".into(),
+        title: "Kubernetes cluster upgrade".into(),
+        body: "Control plane upgraded cleanly".into(),
+        amount_cents: 0,
+        currency: String::new(),
+        meta_json: "{}".into(),
+        content_hash: "r1".into(),
+    });
+    db.rebuild_index();
+    if !db.search_index.contains_key("kubernetes") || db.doc_lengths != vec![11] {
+        return Err(format!(
+            "rebuild_index failed: terms={} lens={:?}",
+            db.search_index.len(),
+            db.doc_lengths
+        ));
     }
     Ok(())
 }

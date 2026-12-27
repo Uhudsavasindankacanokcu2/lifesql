@@ -18,6 +18,7 @@ Emails sit in `.mbox` archives, chats in WhatsApp `.txt` or Telegram `result.jso
 - **Clean-room SQLite3 B-tree writer & reader (`src/sqlite3.rs`):** Produces genuine `SQLite format 3` 4096-byte page databases (`0x0d` leaves, `0x05` interior pages, and overflow page chains) that open cleanly in `sqlite3`, Datasette, DuckDB, Python, and DB Browser with zero C dependencies.
 - **9 offline importers + `auto` detection:** `mbox`, `whatsapp`, `telegram`, `apple-health`, `finance` CSV, `ofx` (OFX/QFX SGML & XML), `browser` (Chrome `History`, Firefox `places.sqlite`, Safari `History.db`, Google Takeout JSON), `imessage` (`chat.db`), and `notes` (Markdown + `.ics`).
 - **Recurring subscription & silent price-hike radar:** Automatically groups normalized bank statement merchants, infers weekly/monthly/yearly cadence, calculates annual burn, and flags quiet price increases (`+33% PRICE HIKE`).
+- **Persistent SQLite3 inverted full-text index (`search_index`):** Writes a native 4096-byte page SQLite3 B-tree posting table inside `life.db` (verified by `sqlite3 PRAGMA integrity_check`) so `lifesql search` evaluates BM25 via `O(|Q|)` posting lookups instead of re-tokenizing every row.
 - **BM25 search + deterministic PII redaction (`--redact-pii`):** Masks emails, phone numbers, Luhn-valid credit cards, IBANs, and SSNs before results reach an LLM or MCP client (enabled by default in `lifesql mcp`).
 - **Built-in SQL engine & offline HTML Life Almanac:** Run `SELECT ... WHERE ... GROUP BY ... ORDER BY ... LIMIT` directly from the CLI, or export a zero-CDN dark-mode `almanac.html`.
 
@@ -93,11 +94,12 @@ lifesql mcp --db ./life.db
 | `lifesql search <QUERY> [--source S] [--category C] [--limit N] [--redact-pii]` | BM25 full-text search across events |
 | `lifesql sql <SELECT_QUERY>` | Run `SELECT` / `WHERE` / `GROUP BY` / `ORDER BY` / `LIMIT` over `events`, `subscriptions`, `imports` |
 | `lifesql subscriptions` | List recurring subscriptions, annual burn, and price hikes |
-| `lifesql stats` | Show event counts by source and import totals |
+| `lifesql stats` | Show event counts by source, indexed terms, and import totals |
+| `lifesql index [--rebuild] [--stats]` | Inspect or rebuild the persisted SQLite3 inverted full-text `search_index` table |
 | `lifesql export [--format jsonl\|csv] [-o FILE] [--redact-pii]` | Export normalized events as JSONL or CSV |
 | `lifesql almanac [-o FILE.html] [--redact-pii]` | Render offline dark-mode HTML Life Almanac |
 | `lifesql mcp [--no-redact]` | Run stdio JSON-RPC 2.0 MCP server (PII redaction ON by default) |
-| `lifesql selftest` | Run 18 built-in tests (including `sqlite3 PRAGMA integrity_check`) |
+| `lifesql selftest` | Run 21 built-in tests (including `sqlite3 PRAGMA integrity_check`) |
 | `lifesql bench` | Run 5,000-event SQLite3 B-tree write/read/BM25/SQL benchmark |
 
 Global flags: `--db <path>`, `--json`, `-h` / `--help`, `-V` / `--version`.

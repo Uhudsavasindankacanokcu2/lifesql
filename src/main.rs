@@ -14,7 +14,7 @@ use lifesql::sql::eval_sql;
 use lifesql::sqlite3::LifeDb;
 use lifesql::timeline::render_almanac_html;
 
-const VERSION: &str = "1.1.0";
+const VERSION: &str = "1.2.0";
 
 fn print_help() {
     println!(
@@ -38,14 +38,16 @@ COMMANDS:
                         Run SQL SELECT / WHERE / GROUP BY / ORDER BY / LIMIT queries over life.db
   subscriptions [--db <DB>]
                         List recurring subscriptions, annual burn, and detected silent price hikes
-  stats [--db <DB>]     Show event counts by source, detected subscriptions, and import history
+  stats [--db <DB>]     Show event counts by source, indexed terms, subscriptions, and import history
+  index [--rebuild] [--stats] [--db <DB>]
+                        Inspect or rebuild the persisted SQLite3 inverted full-text search_index table
   export [--format jsonl|csv] [-o <FILE>] [--redact-pii] [--db <DB>]
                         Export normalized events as JSONL or CSV
   almanac [--db <DB>] [-o <FILE.html>] [--redact-pii]
                         Generate an offline self-contained dark-mode HTML Life Almanac
   mcp [--db <DB>] [--no-redact]
                         Run stdio JSON-RPC 2.0 MCP server (PII redaction ON by default)
-  selftest              Run 18 built-in end-to-end tests (incl. sqlite3 PRAGMA integrity_check)
+  selftest              Run 21 built-in end-to-end tests (incl. sqlite3 PRAGMA integrity_check)
   bench                 Run 5,000-event SQLite3 B-tree write/read/BM25/SQL benchmark"
     );
 }
@@ -103,6 +105,7 @@ fn main() {
         "sql" => cmd_sql(&db_path, json_out, args),
         "subscriptions" => cmd_subscriptions(&db_path, json_out),
         "stats" => cmd_stats(&db_path, json_out),
+        "index" => cmd_index(&db_path, json_out, args),
         "export" => cmd_export(&db_path, args),
         "almanac" => cmd_almanac(&db_path, args),
         "mcp" => {
@@ -359,23 +362,58 @@ fn cmd_stats(db_path: &Path, json_out: bool) -> i32 {
             .map(|(k, v)| format!("{}:{}", escape_json(k), v))
             .collect();
         println!(
-            "{{\"events\":{},\"subscriptions\":{},\"imports\":{},\"by_source\":{{{}}}}}",
+            "{{\"events\":{},\"indexed_terms\":{},\"subscriptions\":{},\"imports\":{},\"by_source\":{{{}}}}}",
             db.events.len(),
+            db.search_index.len(),
             db.subscriptions.len(),
             db.imports.len(),
             srcs.join(",")
         );
     } else {
         println!(
-            "Database: {} | events: {} | subscriptions: {} | imports: {}",
+            "Database: {} | events: {} | indexed_terms: {} | subscriptions: {} | imports: {}",
             db_path.display(),
             db.events.len(),
+            db.search_index.len(),
             db.subscriptions.len(),
             db.imports.len()
         );
         for (k, v) in by_src {
             println!("  {:<16} {}", k, v);
         }
+    }
+    0
+}
+
+fn cmd_index(db_path: &Path, json_out: bool, args: &[String]) -> i32 {
+    let rebuild = args.iter().any(|a| a == "--rebuild");
+    let mut db = load_db(db_path);
+    if rebuild {
+        db.rebuild_index();
+        if let Err(e) = db.save(db_path) {
+            eprintln!("failed to save {}: {}", db_path.display(), e);
+            return 1;
+        }
+    }
+    let postings_total: usize = db.search_index.values().map(|v| v.len()).sum();
+    if json_out {
+        println!(
+            "{{\"db\":{},\"events\":{},\"indexed_terms\":{},\"postings\":{},\"rebuilt\":{}}}",
+            escape_json(&db_path.display().to_string()),
+            db.events.len(),
+            db.search_index.len(),
+            postings_total,
+            rebuild
+        );
+    } else {
+        println!(
+            "lifesql index :: {} | events={} | terms={} | postings={} | rebuilt={}",
+            db_path.display(),
+            db.events.len(),
+            db.search_index.len(),
+            postings_total,
+            rebuild
+        );
     }
     0
 }

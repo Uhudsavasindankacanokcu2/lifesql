@@ -24,6 +24,15 @@ pub fn bm25_search(
         return Vec::new();
     }
 
+    // Fast path: O(|Q|) inverted posting lookup using the persisted SQLite search_index B-tree
+    if source_filter.is_none()
+        && category_filter.is_none()
+        && !db.search_index.is_empty()
+        && db.doc_lengths.len() == db.events.len()
+    {
+        return bm25_search_indexed(db, &q_terms, limit, redact);
+    }
+
     let docs: Vec<&EventRow> = db
         .events
         .iter()
@@ -99,7 +108,80 @@ pub fn bm25_search(
     hits
 }
 
-fn tokenize(s: &str) -> Vec<String> {
+pub type PostingMap = BTreeMap<String, Vec<(usize, u32)>>;
+
+pub fn build_inverted_index(events: &[EventRow]) -> (PostingMap, Vec<u32>) {
+    let mut index: BTreeMap<String, Vec<(usize, u32)>> = BTreeMap::new();
+    let mut doc_lengths = Vec::with_capacity(events.len());
+    for (idx, ev) in events.iter().enumerate() {
+        let combined = format!("{} {} {} {}", ev.title, ev.actor, ev.body, ev.source);
+        let toks = tokenize(&combined);
+        doc_lengths.push(toks.len() as u32);
+        let mut tf_map: BTreeMap<String, u32> = BTreeMap::new();
+        for t in toks {
+            *tf_map.entry(t).or_insert(0) += 1;
+        }
+        for (term, tf) in tf_map {
+            index.entry(term).or_default().push((idx, tf));
+        }
+    }
+    (index, doc_lengths)
+}
+
+fn bm25_search_indexed(
+    db: &LifeDb,
+    q_terms: &[String],
+    limit: usize,
+    redact: bool,
+) -> Vec<SearchHit> {
+    let n_docs = db.events.len() as f64;
+    let total_len: u64 = db.doc_lengths.iter().map(|&l| l as u64).sum();
+    let avgdl = (total_len as f64 / n_docs).max(1.0);
+    let k1 = 1.5;
+    let b = 0.75;
+
+    let mut scores: BTreeMap<usize, f64> = BTreeMap::new();
+    for qt in q_terms {
+        let Some(postings) = db.search_index.get(qt) else {
+            continue;
+        };
+        let n_qi = postings.len() as f64;
+        let idf = ((n_docs - n_qi + 0.5) / (n_qi + 0.5) + 1.0).ln();
+        for &(doc_idx, tf_u32) in postings {
+            if doc_idx >= db.events.len() {
+                continue;
+            }
+            let tf = tf_u32 as f64;
+            let dl = db.doc_lengths[doc_idx] as f64;
+            let contrib = idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / avgdl))));
+            *scores.entry(doc_idx).or_insert(0.0) += contrib;
+        }
+    }
+
+    let mut hits: Vec<SearchHit> = scores
+        .into_iter()
+        .filter(|(_, s)| *s > 0.0)
+        .map(|(idx, score)| {
+            let mut ev = db.events[idx].clone();
+            if redact {
+                ev.actor = redact_pii(&ev.actor);
+                ev.title = redact_pii(&ev.title);
+                ev.body = redact_pii(&ev.body);
+            }
+            SearchHit { score, event: ev }
+        })
+        .collect();
+
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    hits.truncate(limit.max(1));
+    hits
+}
+
+pub fn tokenize(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for ch in s.chars() {

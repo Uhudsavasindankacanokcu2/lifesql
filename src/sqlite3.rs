@@ -84,13 +84,22 @@ pub struct LifeDb {
     pub events: Vec<EventRow>,
     pub subscriptions: Vec<SubscriptionRow>,
     pub imports: Vec<ImportRow>,
+    pub search_index: BTreeMap<String, Vec<(usize, u32)>>,
+    pub doc_lengths: Vec<u32>,
 }
 
 const EVENTS_SQL: &str = "CREATE TABLE events(id INTEGER PRIMARY KEY, source TEXT, category TEXT, ts TEXT, actor TEXT, title TEXT, body TEXT, amount_cents INTEGER, currency TEXT, meta_json TEXT, content_hash TEXT)";
 const SUBS_SQL: &str = "CREATE TABLE subscriptions(id INTEGER PRIMARY KEY, merchant TEXT, cadence TEXT, occurrences INTEGER, latest_cents INTEGER, previous_cents INTEGER, hike_pct INTEGER, annual_cents INTEGER, last_seen TEXT)";
 const IMPORTS_SQL: &str = "CREATE TABLE imports(id INTEGER PRIMARY KEY, source TEXT, path TEXT, imported_at TEXT, rows_added INTEGER, rows_deduped INTEGER)";
+const SEARCH_INDEX_SQL: &str =
+    "CREATE TABLE search_index(id INTEGER PRIMARY KEY, term TEXT, doc_freq INTEGER, postings TEXT)";
 
 impl LifeDb {
+    pub fn rebuild_index(&mut self) {
+        let (idx, lens) = crate::search::build_inverted_index(&self.events);
+        self.search_index = idx;
+        self.doc_lengths = lens;
+    }
     pub fn load(path: &Path) -> io::Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -140,6 +149,31 @@ impl LifeDb {
                     rows_added: cols[4].as_i64(),
                     rows_deduped: cols[5].as_i64(),
                 });
+            }
+        }
+        for (_rowid, cols) in read_table_by_name(&bytes, "search_index") {
+            if cols.len() >= 4 {
+                let term = cols[1].as_str();
+                let postings_raw = cols[3].as_str();
+                if term == "__lifesql_doclen__" {
+                    db.doc_lengths = postings_raw
+                        .split(',')
+                        .filter(|s| !s.is_empty())
+                        .filter_map(|s| s.parse::<u32>().ok())
+                        .collect();
+                } else if !term.is_empty() {
+                    let mut list = Vec::new();
+                    for pair in postings_raw.split(',') {
+                        if let Some((a, b)) = pair.split_once(':') {
+                            if let (Ok(doc_idx), Ok(tf)) = (a.parse::<usize>(), b.parse::<u32>()) {
+                                list.push((doc_idx, tf));
+                            }
+                        }
+                    }
+                    if !list.is_empty() {
+                        db.search_index.insert(term, list);
+                    }
+                }
             }
         }
         Ok(db)
@@ -227,9 +261,55 @@ impl LifeDb {
             })
             .collect();
 
+        let (built_index, built_lens) =
+            if !self.search_index.is_empty() && self.doc_lengths.len() == self.events.len() {
+                (self.search_index.clone(), self.doc_lengths.clone())
+            } else {
+                crate::search::build_inverted_index(&self.events)
+            };
+
+        let mut idx_records: Vec<(i64, Vec<u8>)> = Vec::with_capacity(built_index.len() + 1);
+        let mut next_idx_id = 1i64;
+        if !built_lens.is_empty() {
+            let lens_str = built_lens
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let total_toks: i64 = built_lens.iter().map(|&l| l as i64).sum();
+            idx_records.push((
+                next_idx_id,
+                encode_record(&[
+                    SqlVal::Null,
+                    SqlVal::Text("__lifesql_doclen__".into()),
+                    SqlVal::Int(total_toks),
+                    SqlVal::Text(lens_str),
+                ]),
+            ));
+            next_idx_id += 1;
+        }
+        for (term, postings) in &built_index {
+            let p_str = postings
+                .iter()
+                .map(|(d, tf)| format!("{}:{}", d, tf))
+                .collect::<Vec<_>>()
+                .join(",");
+            idx_records.push((
+                next_idx_id,
+                encode_record(&[
+                    SqlVal::Null,
+                    SqlVal::Text(term.clone()),
+                    SqlVal::Int(postings.len() as i64),
+                    SqlVal::Text(p_str),
+                ]),
+            ));
+            next_idx_id += 1;
+        }
+
         let events_root = build_table_btree(&mut pages, &event_records);
         let subs_root = build_table_btree(&mut pages, &sub_records);
         let imports_root = build_table_btree(&mut pages, &imp_records);
+        let index_root = build_table_btree(&mut pages, &idx_records);
 
         // Populate Page 1: 100-byte SQLite header + sqlite_master leaf B-tree
         let total_pages = pages.len() as u32;
@@ -262,6 +342,16 @@ impl LifeDb {
                     SqlVal::Text("imports".into()),
                     SqlVal::Int(imports_root as i64),
                     SqlVal::Text(IMPORTS_SQL.into()),
+                ]),
+            ),
+            (
+                4i64,
+                encode_record(&[
+                    SqlVal::Text("table".into()),
+                    SqlVal::Text("search_index".into()),
+                    SqlVal::Text("search_index".into()),
+                    SqlVal::Int(index_root as i64),
+                    SqlVal::Text(SEARCH_INDEX_SQL.into()),
                 ]),
             ),
         ];
